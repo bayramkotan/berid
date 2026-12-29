@@ -1,0 +1,5 @@
+RewriteEngine On
+RewriteRule ^v1/[a-z]+$ index.php [L]
+<Files "*.sqlite*">
+  Require all denied
+</Files>

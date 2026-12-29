@@ -1,0 +1,141 @@
+name: release
+run-name: "${{ inputs.version }}: ${{ inputs.title }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag to release, for example v0.0.1"
+        required: true
+      title:
+        description: "Short title, one line"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: sodium, pdo_sqlite
+      - run: rustup update stable && rustup default stable
+      - run: bash tests/check-version.sh "$VERSION"
+      - run: bash tests/run.sh
+      - name: Build the relays
+        run: |
+          mkdir -p out && cd server
+          for t in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+            os=${t%/*} arch=${t#*/} ext=""
+            [ "$os" = windows ] && ext=.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "../out/berid-server-$VERSION-$os-$arch$ext" .
+          done
+          cd .. && zip -j "out/berid-relay-php-$VERSION.zip" relay-php/index.php relay-php/.htaccess relay-php/LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relays
+          path: out/*
+          if-no-files-found: error
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-amd64, optional: false }
+          - { os: ubuntu-22.04-arm, name: linux-arm64, optional: false }
+          - { os: windows-latest, name: windows-amd64, optional: false }
+          - { os: macos-latest, name: darwin-arm64, optional: true }
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version }}
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked -p berid
+      - name: Try it and pack it
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          "target/release/berid$ext" --version
+          mkdir -p out && cp "target/release/berid$ext" "out/berid-$VERSION-${{ matrix.name }}$ext"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: berid-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ inputs.title }}
+        run: |
+          cd out && sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt . && cat SHA256SUMS.txt
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION: $TITLE" --generate-notes
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber *
+
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version }}
+      - name: See what is already on crates.io
+        id: state
+        run: |
+          state() {
+            code=$(curl -s -o /tmp/index -w '%{http_code}' "https://index.crates.io/be/ri/$1")
+            if [ "$code" = 404 ]; then echo new
+            elif [ "$code" != 200 ]; then echo "crates.io answered $code" >&2; exit 1
+            elif grep -q "\"vers\":\"${VERSION#v}\"" /tmp/index; then echo done
+            else echo publish; fi
+          }
+          core=$(state berid-core); cli=$(state berid)
+          echo "core=$core" >> "$GITHUB_OUTPUT"; echo "cli=$cli" >> "$GITHUB_OUTPUT"
+          if [ "$core" = new ] || [ "$cli" = new ]; then
+            echo "::notice::crates.io wants the very first version from your own computer (cargo publish); later ones are published here."
+          fi
+      - if: steps.state.outputs.core == 'publish' || steps.state.outputs.cli == 'publish'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - if: steps.state.outputs.core == 'publish'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: rustup update stable && cargo publish --locked -p berid-core
+      - if: steps.state.outputs.cli == 'publish'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: rustup update stable && cargo publish --locked -p berid

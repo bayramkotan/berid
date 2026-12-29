@@ -1,0 +1,11 @@
+/target
+/server/berid-server
+/server/berid-server.exe
+berid-data/
+*.sqlite*
+
+# private notes, kept on this computer only
+/docs/
+/TODO.md
+*_Handoff*.md
+*_TODO*.md
