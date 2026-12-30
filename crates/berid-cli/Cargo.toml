@@ -20,5 +20,6 @@ path = "src/main.rs"
 anyhow = "1"
 berid-core.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"
 rpassword = "7"
 zeroize = "1"

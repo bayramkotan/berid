@@ -27,7 +27,10 @@ import (
 	"time"
 )
 
-var version = "0.0.1"
+var version = "0.0.2"
+
+// asset is the name of the release file, set by the release workflow.
+var asset = ""
 
 const (
 	protocol      = 1
@@ -118,6 +121,7 @@ type server struct {
 	rate       int
 	trustProxy bool
 	stopping   chan struct{}
+	source     string // SHA-256 of the running program
 }
 
 type failure struct {
@@ -311,9 +315,13 @@ func (s *server) ack(_ *http.Request, me string, body []byte) (any, error) {
 func (s *server) handler(prefix string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+prefix+"/v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, 200, map[string]any{
+		out := map[string]any{
 			"name": "berid-server", "version": version, "protocol": protocol, "max_wait": maxWait,
-		})
+		}
+		if asset != "" && s.source != "" {
+			out["asset"], out["source"] = asset, s.source
+		}
+		reply(w, 200, out)
 	})
 	for name, h := range map[string]handler{
 		"keys": s.keys, "claim": s.claim, "send": s.send, "poll": s.poll, "ack": s.ack,
@@ -321,6 +329,25 @@ func (s *server) handler(prefix string) http.Handler {
 		mux.HandleFunc("POST "+prefix+"/v1/"+name, s.signed(h))
 	}
 	return mux
+}
+
+// ownHash lets clients compare this program with the published one. It is a claim,
+// not a proof, and clients present it as such.
+func ownHash() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func newServer(store *Store, rate int, trustProxy bool) *server {
@@ -332,6 +359,7 @@ func newServer(store *Store, rate int, trustProxy bool) *server {
 		rate:       rate,
 		trustProxy: trustProxy,
 		stopping:   make(chan struct{}),
+		source:     ownHash(),
 	}
 }
 

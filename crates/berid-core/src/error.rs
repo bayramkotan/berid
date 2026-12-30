@@ -25,8 +25,13 @@ pub enum Error {
     NotRegistered,
     #[error("the relay refused the request ({status}): {message}")]
     Relay { status: u16, message: String },
-    #[error("cannot reach the relay: {0}")]
+    #[error("connection failed: {0}")]
     Network(String),
+    #[error(
+        "somebody on the way tried to open the encrypted connection to {0} and was refused. \
+         This is usually a company proxy or a virus scanner"
+    )]
+    Intercepted(String),
     #[error("the relay returned a key that does not belong to this address")]
     KeyMismatch,
     #[error("encryption error: {0}")]

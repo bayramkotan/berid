@@ -4,7 +4,7 @@ An end-to-end encrypted messenger. No phone number, no e-mail, no account: your 
 the fingerprint of your key. The name comes from the *barid*, the postal service of the
 early Islamic states.
 
-> **Early version.** 0.0.1 sends text between two people, from the terminal. It has not been
+> **Early version.** 0.0.2 sends text between two people, from the terminal. It has not been
 > audited. Do not trust your safety to it yet.
 
 | Part | What it is | Language | License |
@@ -32,10 +32,41 @@ berid send Veli Merhaba!        # send a message
 berid recv                      # collect new messages
 berid chat Veli                 # talk live
 berid history Veli              # read back
+berid verify                    # is this the published program, and where does it connect?
+berid proof Veli                # how this chat is encrypted, with a code to compare
 ```
 
 The passphrase is asked every time, or taken from `BERID_PASSPHRASE`. `--home FOLDER` (or
 `BERID_HOME`) keeps a second identity apart, which is handy for trying things out.
+
+## Proof instead of promises
+
+`berid verify` checks these things live. `--watch` repeats it every minute, and an open
+`berid chat` does so by itself and speaks up when something changes.
+
+**Is this program really built from this repository?** GitHub's build service signs every
+release file through [Sigstore](https://www.sigstore.dev). The signature names this
+repository, the commit and the build, and is entered in a public log that cannot be changed.
+Nobody holds a key for it, the author included. berid takes the fingerprint of the program that is
+running, fetches the proof, checks it, and asks GitHub whether the version still points to
+the same commit.
+
+**Where does my connection go?** berid shows the address it reached, the encryption and the
+certificate. It accepts only public certificate authorities, so a company proxy or virus
+scanner that opens encrypted traffic is refused and named.
+
+**Is somebody in the middle of my chat?** `berid proof NAME` lists who holds the keys, shows what
+the relay really saw, and gives thirty digits to compare with the other person.
+
+What this cannot do:
+
+* A fake berid could print the same screen. Check with a tool that is not berid:
+  `gh attestation verify berid-v0.0.2-linux-amd64 --repo bayramkotan/berid`
+* It proves that the program matches the public source, not that the source has no mistakes.
+* No server can prove from afar what it runs. A relay says which release file it uses and berid
+  compares that, but it stays the relay's word. The encryption does not depend on it.
+* A copy made with `cargo install` is compiled on your computer, so there is no proof for it.
+  Use the release files if you want one.
 
 ## Run your own relay
 

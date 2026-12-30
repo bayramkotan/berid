@@ -57,6 +57,10 @@ All paths start with the relay's own prefix, if it has one.
   its `max_wait`. A client must pause between polls when `max_wait` is 0.
 * **ack** deletes messages of the caller. Clients do this after saving them.
 
+`info` may also contain `asset`, the name of the release file the relay runs, and `source`, the
+SHA-256 of that file. Clients compare them with the published files, but must present them as
+the relay's own claim.
+
 Errors have a status other than 200 and `{"message": "..."}`. `401` signature, `404` address
 not registered, `413` too large, `429` too many requests, `507` mailbox full.
 

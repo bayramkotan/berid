@@ -1,7 +1,7 @@
 //! Real chats over a real relay. Set BERID_TEST_RELAY to run them; `tests/run.sh`
 //! does so for the Go server and for the PHP relay.
 
-use berid_core::{Delivery, Error, Event, Messenger};
+use berid_core::{ChatProof, Delivery, Error, Event, Messenger};
 use tempfile::TempDir;
 
 struct Person {
@@ -28,6 +28,10 @@ impl Person {
     fn say(&self, to: &Person, text: &str) {
         self.m.send(to.m.address(), text).unwrap();
         self.m.flush().unwrap();
+    }
+
+    fn proof(&self, other: &Person) -> ChatProof {
+        self.m.chat_proof(other.m.address()).unwrap().unwrap()
     }
 
     fn hear(&self) -> Vec<String> {
@@ -83,6 +87,36 @@ fn both_start_at_the_same_time() {
         assert_eq!(a.hear(), [format!("b{i}")]);
         assert_eq!(b.hear(), [format!("a{i}")]);
     }
+}
+
+#[test]
+fn proof_of_a_chat() {
+    let Some(r) = relay() else { return };
+    let (a, b, c) = (person(&r), person(&r), person(&r));
+    assert!(a.m.chat_proof(b.m.address()).unwrap().is_none());
+    a.say(&b, "secret words");
+    b.hear();
+    c.say(&a, "hello");
+    a.hear();
+    let (pa, pb) = (a.proof(&b), b.proof(&a));
+    assert_eq!(pa.members.len(), 2);
+    assert_eq!(pa.code, pb.code); // both sides can compare it
+    assert_ne!(pa.code, a.proof(&c).code);
+    // The same bytes left one side and reached the other, and they are not the text.
+    let (sent, got) = (pa.last_sent.unwrap(), pb.last_received.unwrap());
+    assert_eq!((&sent.sha256, sent.bytes), (&got.sha256, got.bytes));
+    assert!(!sent.head.contains("secret"));
+    b.say(&a, "reply");
+    a.hear();
+    assert_eq!(a.proof(&b).code, pa.code); // stable while the chat goes on
+}
+
+#[test]
+fn the_route_to_the_relay() {
+    let Some(r) = relay() else { return };
+    let t = berid_core::verify::trace(&r).unwrap();
+    assert_eq!((t.ip.as_str(), t.tls.is_none()), ("127.0.0.1", true));
+    assert_eq!(berid_core::relay_info(&r).unwrap().protocol, 1);
 }
 
 #[test]

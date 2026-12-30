@@ -11,7 +11,7 @@
 
 declare(strict_types=1);
 
-const VERSION = '0.0.1';
+const VERSION = '0.0.2';
 const PROTOCOL = 1;
 const MAX_BODY = 256 * 1024;
 const MAX_MESSAGE = 160 * 1024;
@@ -272,7 +272,12 @@ function main(): never
     }
     $method = $_SERVER['REQUEST_METHOD'] ?? '';
     if ($m[1] === 'info' && $method === 'GET') {
-        reply(200, ['name' => 'berid-relay-php', 'version' => VERSION, 'protocol' => PROTOCOL, 'max_wait' => 0]);
+        // The last two let clients compare this file with the published one. They are a
+        // claim, not a proof, and clients present them as such.
+        reply(200, [
+            'name' => 'berid-relay-php', 'version' => VERSION, 'protocol' => PROTOCOL, 'max_wait' => 0,
+            'asset' => 'berid-relay-php-v' . VERSION . '.php', 'source' => hash_file('sha256', __FILE__),
+        ]);
     }
     if (!isset($handlers[$m[1]]) || $method !== 'POST') {
         reply(404, ['message' => 'not found']);

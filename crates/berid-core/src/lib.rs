@@ -25,11 +25,17 @@ mod error;
 mod messenger;
 mod relay;
 mod vault;
+pub mod verify;
 
 pub use address::Address;
 pub use error::{Error, Result};
-pub use messenger::{Contact, Delivery, Event, MAX_TEXT, Message, Messenger};
+pub use messenger::{ChatProof, Contact, Delivery, Event, MAX_TEXT, Message, Messenger, Wire};
 pub use relay::{RelayInfo, parse_relay};
 
 /// The relay used when nothing else is configured.
 pub const DEFAULT_RELAY: &str = "https://berid.link/relay";
+
+/// Asks a relay about itself. Needs no identity.
+pub fn relay_info(url: &str) -> Result<RelayInfo> {
+    relay::Relay::new(url)?.info()
+}

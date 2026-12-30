@@ -1,50 +1,79 @@
+# Builds, signs and publishes a release. Start it on the tag itself:
+#   gh workflow run release.yml --ref v0.0.2 -f title="..."
+# The signature names the workflow, the tag and the commit; berid refuses anything else.
+# Actions are pinned to exact commits, so nobody can change what runs here.
 name: release
-run-name: "${{ inputs.version }}: ${{ inputs.title }}"
+run-name: "${{ github.ref_name }}: ${{ inputs.title }}"
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Tag to release, for example v0.0.1"
-        required: true
       title:
         description: "Short title, one line"
         required: true
+      part:
+        description: "macOS is separate because GitHub often has no free machines for it"
+        type: choice
+        options: [release, macos]
+        default: release
 
 permissions:
   contents: read
 
 env:
-  VERSION: ${{ inputs.version }}
+  VERSION: ${{ github.ref_name }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version }}
-      - uses: actions/setup-go@v5
+      - name: Only tags are released
+        run: '[[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::start this workflow on a version tag (--ref v0.0.0)"; exit 1; }'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: stable
           cache: false
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: "8.3"
           extensions: sodium, pdo_sqlite
       - run: rustup update stable && rustup default stable
       - run: bash tests/check-version.sh "$VERSION"
-      - run: bash tests/run.sh
+      - if: inputs.part == 'release'
+        run: bash tests/run.sh
       - name: Build the relays
+        if: inputs.part == 'release'
         run: |
           mkdir -p out && cd server
           for t in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
             os=${t%/*} arch=${t#*/} ext=""
             [ "$os" = windows ] && ext=.exe
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "../out/berid-server-$VERSION-$os-$arch$ext" .
+            name="berid-server-$VERSION-$os-$arch$ext"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.asset=$name" -o "../out/$name" .
           done
-          cd .. && zip -j "out/berid-relay-php-$VERSION.zip" relay-php/index.php relay-php/.htaccess relay-php/LICENSE
-      - uses: actions/upload-artifact@v4
+          cd .. && cp relay-php/index.php "out/berid-relay-php-$VERSION.php"
+      - name: Sign them
+        if: inputs.part == 'release'
+        id: sign
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: out/*
+      - name: Put the proof next to every file
+        if: inputs.part == 'release'
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          jq -e .verificationMaterial "$BUNDLE" >/dev/null
+          for f in out/*; do cp "$BUNDLE" "$f.sigstore.json"; done
+          # .htaccess and index.php together, ready to unpack on shared hosting
+          zip -j "out/berid-relay-php-$VERSION.zip" relay-php/index.php relay-php/.htaccess relay-php/LICENSE
+      - if: inputs.part == 'release'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: relays
           path: out/*
@@ -55,28 +84,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-22.04, name: linux-amd64, optional: false }
-          - { os: ubuntu-22.04-arm, name: linux-arm64, optional: false }
-          - { os: windows-latest, name: windows-amd64, optional: false }
-          - { os: macos-latest, name: darwin-arm64, optional: true }
+        include: ${{ fromJSON(inputs.part == 'macos'
+          && '[{"os":"macos-latest","name":"darwin-arm64","ext":""}]'
+          || '[{"os":"ubuntu-22.04","name":"linux-amd64","ext":""},{"os":"ubuntu-22.04-arm","name":"linux-arm64","ext":""},{"os":"windows-latest","name":"windows-amd64","ext":".exe"}]') }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
+    env:
+      BERID_ASSET: berid-${{ github.ref_name }}-${{ matrix.name }}${{ matrix.ext }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked -p berid
-      - name: Try it and pack it
+      - name: Try it
         run: |
-          ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
-          "target/release/berid$ext" --version
-          mkdir -p out && cp "target/release/berid$ext" "out/berid-$VERSION-${{ matrix.name }}$ext"
-      - uses: actions/upload-artifact@v4
+          "target/release/berid${{ matrix.ext }}" --version
+          mkdir -p out && cp "target/release/berid${{ matrix.ext }}" "out/$BERID_ASSET"
+      - name: Sign it
+        id: sign
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: out/*
+      - name: Put the proof next to it
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: cp "$BUNDLE" "out/$BERID_ASSET.sigstore.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: berid-${{ matrix.name }}
           path: out/*
@@ -88,7 +126,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: out
           merge-multiple: true
@@ -97,22 +135,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TITLE: ${{ inputs.title }}
         run: |
-          cd out && sha256sum * > ../SHA256SUMS.txt
-          mv ../SHA256SUMS.txt . && cat SHA256SUMS.txt
+          cd out && sha256sum *
           gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION: $TITLE" --generate-notes
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber *
+      - name: The published program must prove itself
+        if: inputs.part == 'release'
+        run: |
+          mkdir check && cd check
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION"
+          for f in "berid-$VERSION-linux-amd64" "berid-server-$VERSION-linux-amd64"; do
+            curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors -o "$f" "$base/$f" && chmod +x "$f"
+          done
+          "./berid-server-$VERSION-linux-amd64" -listen 127.0.0.1:8787 -data data & sleep 2
+          "./berid-$VERSION-linux-amd64" verify --relay http://127.0.0.1:8787
+          "./berid-$VERSION-linux-amd64" verify --relay http://127.0.0.1:8787 --json > facts.json
+          jq -e --arg c "$GITHUB_SHA" '.app.verdict == "proven" and .app.commit == $c and .app.commit_on_github == $c and .relay_claim.verdict == "proven"' facts.json
+          echo "== one changed byte must be noticed"
+          mkdir bad && cp "berid-$VERSION-linux-amd64" bad/ && printf x >> "bad/berid-$VERSION-linux-amd64"
+          if "./berid-$VERSION-linux-amd64" verify --file "bad/berid-$VERSION-linux-amd64"; then exit 1; fi
 
   crates:
     needs: release
+    if: inputs.part == 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: See what is already on crates.io
         id: state
         run: |
@@ -130,7 +181,7 @@ jobs:
           fi
       - if: steps.state.outputs.core == 'publish' || steps.state.outputs.cli == 'publish'
         id: auth
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
       - if: steps.state.outputs.core == 'publish'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

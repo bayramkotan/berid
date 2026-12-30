@@ -58,6 +58,44 @@ pub struct Message {
     pub delivery: Delivery,
 }
 
+/// What really travelled over the network for one message.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Wire {
+    pub time: u64,
+    pub bytes: usize,
+    pub sha256: String,
+    /// The first bytes, base64url, exactly as the relay got them.
+    pub head: String,
+}
+
+impl Wire {
+    fn of(body: &str) -> Self {
+        let raw = B64.decode(body).unwrap_or_default();
+        Wire {
+            time: now(),
+            bytes: raw.len(),
+            sha256: crate::verify::sha256_hex(&raw),
+            head: body.chars().take(96).collect(),
+        }
+    }
+}
+
+/// The facts about the encryption of one chat, read from its live key state.
+#[derive(Clone, Debug, Serialize)]
+pub struct ChatProof {
+    pub me: Address,
+    pub peer: Address,
+    /// Everybody who holds keys of this chat. Always exactly `me` and `peer`.
+    pub members: Vec<Address>,
+    pub cipher_suite: String,
+    pub epoch: u64,
+    /// Derived from the keys of the chat. Both sides see the same code; if they do
+    /// not, they are not in the same chat and somebody may be in between.
+    pub code: String,
+    pub last_sent: Option<Wire>,
+    pub last_received: Option<Wire>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     Message(Message),
@@ -100,6 +138,10 @@ struct State {
     outbox: Vec<Outgoing>,
     seen: BTreeMap<String, u64>,
     last_resort_at: u64,
+    #[serde(default)]
+    sent: BTreeMap<Address, Wire>,
+    #[serde(default)]
+    received: BTreeMap<Address, Wire>,
 }
 
 /// One identity on this device, with its contacts and chats.
@@ -136,6 +178,8 @@ impl Messenger {
             outbox: vec![],
             seen: BTreeMap::new(),
             last_resort_at: 0,
+            sent: BTreeMap::new(),
+            received: BTreeMap::new(),
         };
         vault.write(&Zeroizing::new(serde_json::to_vec(&state).map_err(data)?))?;
         drop(_guard);
@@ -170,14 +214,7 @@ impl Messenger {
     fn change<T>(&self, f: impl FnOnce(&mut State, &OpenMlsRustCrypto) -> Result<T>) -> Result<T> {
         let _guard = self.vault.lock()?;
         let mut state = self.view()?;
-        let provider = OpenMlsRustCrypto::default();
-        let poisoned = |_| data("lock poisoned");
-        {
-            let mut values = provider.storage().values.write().map_err(poisoned)?;
-            for (k, v) in state.mls.drain(..) {
-                values.insert(B64.decode(k).map_err(data)?, B64.decode(v).map_err(data)?);
-            }
-        }
+        let provider = load_provider(&mut state)?;
         let out = f(&mut state, &provider)?;
         {
             let values = provider.storage().values.read().map_err(|_| data("lock poisoned"))?;
@@ -302,6 +339,32 @@ impl Messenger {
         Ok(m)
     }
 
+    /// Reads the live key state of a chat and checks that nobody else is in it.
+    /// `None` if there is no chat with this person yet.
+    pub fn chat_proof(&self, peer: &Address) -> Result<Option<ChatProof>> {
+        let mut s = self.view()?;
+        let Some(id) = active_group(&s, peer) else { return Ok(None) };
+        let provider = load_provider(&mut s)?;
+        let group = load_group(&provider, &id)?;
+        let members = group
+            .members()
+            .map(|m| checked_address(&m.credential, &m.signature_key))
+            .collect::<Result<Vec<_>>>()?;
+        if members.len() != 2 || !members.contains(&self.address) || !members.contains(peer) {
+            return Err(data("this chat has somebody in it who does not belong there"));
+        }
+        Ok(Some(ChatProof {
+            me: self.address.clone(),
+            peer: peer.clone(),
+            members,
+            cipher_suite: format!("{:?}", group.ciphersuite()),
+            epoch: group.epoch().as_u64(),
+            code: crate::verify::spoken_code(group.epoch_authenticator().as_slice()),
+            last_sent: s.sent.remove(peer),
+            last_received: s.received.remove(peer),
+        }))
+    }
+
     // ---- sending -------------------------------------------------------------
 
     /// Encrypts a message and puts it in the outbox. [`flush`](Self::flush) delivers it.
@@ -335,6 +398,7 @@ impl Messenger {
                 time,
                 delivery: Delivery::Queued,
             };
+            s.sent.insert(to.clone(), Wire::of(&out.body));
             s.outbox.push(out);
             s.messages.push(message.clone());
             Ok(message)
@@ -388,7 +452,7 @@ impl Messenger {
             match relay.send(&self.signer, &o.to, &o.id, &o.body) {
                 Ok(()) => done.push(o.id.clone()),
                 Err(e) => {
-                    let offline = matches!(e, Error::Network(_));
+                    let offline = matches!(e, Error::Network(_) | Error::Intercepted(_));
                     failure.get_or_insert(e);
                     blocked.push(&o.to);
                     if offline {
@@ -439,9 +503,10 @@ impl Messenger {
                     }
                     s.seen.insert(m.id.clone(), time);
                     match self.open_message(s, p, m) {
-                        Ok(Some(m)) => {
-                            s.messages.push(m.clone());
-                            events.push(Event::Message(m));
+                        Ok(Some(message)) => {
+                            s.received.insert(message.peer.clone(), Wire::of(&m.body));
+                            s.messages.push(message.clone());
+                            events.push(Event::Message(message));
                         }
                         Ok(None) => {}
                         Err(e) => events.push(Event::Unreadable(e.to_string())),
@@ -518,6 +583,17 @@ impl Messenger {
         }
         Ok(())
     }
+}
+
+fn load_provider(state: &mut State) -> Result<OpenMlsRustCrypto> {
+    let provider = OpenMlsRustCrypto::default();
+    {
+        let mut values = provider.storage().values.write().map_err(|_| data("lock poisoned"))?;
+        for (k, v) in state.mls.drain(..) {
+            values.insert(B64.decode(k).map_err(data)?, B64.decode(v).map_err(data)?);
+        }
+    }
+    Ok(provider)
 }
 
 fn same_name(c: &Contact, name: &str) -> bool {

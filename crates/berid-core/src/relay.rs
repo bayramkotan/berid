@@ -43,13 +43,19 @@ pub(crate) struct Relay {
     base: Url,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RelayInfo {
     pub name: String,
     pub version: String,
     pub protocol: u32,
     /// Longest time in seconds the relay keeps a poll open; 0 means it answers at once.
     pub max_wait: u32,
+    /// The release file the relay says it runs, and the SHA-256 it says that file has.
+    /// This is only its word: no server can prove from afar what it runs.
+    #[serde(default)]
+    pub asset: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -146,7 +152,7 @@ impl Relay {
     fn answer<T: DeserializeOwned>(
         r: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<T> {
-        let mut r = r.map_err(|e| Error::Network(e.to_string()))?;
+        let mut r = r.map_err(|e| network(e, "the relay"))?;
         let status = r.status().as_u16();
         let raw = r
             .body_mut()
@@ -196,6 +202,13 @@ impl Relay {
     pub fn ack(&self, s: &SignatureKeyPair, ids: &[String]) -> Result<()> {
         self.post::<Done>(s, "ack", &serde_json::json!({ "ids": ids })).map(|_| ())
     }
+}
+
+/// A certificate from an authority the public does not know means that something
+/// between us and the server opens the encrypted traffic.
+pub(crate) fn network(e: impl std::fmt::Display, whom: &str) -> Error {
+    let text = e.to_string();
+    if text.contains("UnknownIssuer") { Error::Intercepted(whom.into()) } else { Error::Network(text) }
 }
 
 /// The host is part of the signed text, so a relay cannot replay a request at another one.
