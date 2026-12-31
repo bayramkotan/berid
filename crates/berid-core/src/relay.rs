@@ -174,12 +174,18 @@ impl Relay {
         self.post::<Done>(s, "keys", &Keys { packages, last_resort: last }).map(|_| ())
     }
 
-    pub fn claim(&self, s: &SignatureKeyPair, address: &Address) -> Result<Vec<u8>> {
+    /// Fetching a key and sending need a signature, but not ours: a key made up for
+    /// this one request keeps the relay from learning who writes to whom.
+    fn nobody() -> Result<SignatureKeyPair> {
+        SignatureKeyPair::new(openmls_traits::types::SignatureScheme::ED25519).map_err(mls)
+    }
+
+    pub fn claim(&self, address: &Address) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
         struct R {
             package: String,
         }
-        let r: Result<R> = self.post(s, "claim", &serde_json::json!({ "address": address }));
+        let r: Result<R> = self.post(&Self::nobody()?, "claim", &serde_json::json!({ "address": address }));
         match r {
             Ok(r) => B64.decode(r.package).map_err(data),
             Err(Error::Relay { status: 404, .. }) => Err(Error::NotRegistered),
@@ -187,12 +193,16 @@ impl Relay {
         }
     }
 
-    pub fn send(&self, s: &SignatureKeyPair, to: &Address, id: &str, body: &str) -> Result<()> {
-        let body = serde_json::json!({ "to": to, "id": id, "body": body });
-        match self.post::<Done>(s, "send", &body) {
-            Err(Error::Relay { status: 404, .. }) => Err(Error::NotRegistered),
-            r => r.map(|_| ()),
+    /// Hands one message to the relay for one or more people. Returns those whose
+    /// mailbox did not take it.
+    pub fn send(&self, to: &[Address], id: &str, body: &str) -> Result<Vec<Address>> {
+        #[derive(Deserialize)]
+        struct R {
+            #[serde(default)]
+            failed: Vec<Address>,
         }
+        let body = serde_json::json!({ "to": to, "id": id, "body": body });
+        Ok(self.post::<R>(&Self::nobody()?, "send", &body)?.failed)
     }
 
     pub fn poll(&self, s: &SignatureKeyPair, wait: u32) -> Result<Polled> {

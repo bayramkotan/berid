@@ -1,0 +1,39 @@
+# The desktop app is a workspace of its own, so that the core and the command line
+# program can be built without the system libraries a window needs.
+[workspace]
+
+[package]
+name = "berid-desktop"
+description = "berid - end-to-end encrypted messenger for the desktop"
+version = "0.0.3"
+edition = "2021"
+rust-version = "1.94"
+license = "Apache-2.0"
+authors = ["Bayram Kotan"]
+repository = "https://github.com/bayramkotan/berid"
+homepage = "https://berid.link"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.23"
+berid-core = { path = "../crates/berid-core" }
+qrcode = { version = "0.15", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+url = "2"
+
+[features]
+default = ["custom-protocol"]
+# Serves the interface from inside the program instead of a development server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+lto = "thin"
+strip = true

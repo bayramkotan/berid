@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=berid
+GenericName=Messenger
+GenericName[tr]=Mesajlaşma
+GenericName[ar]=تراسل
+Comment=End-to-end encrypted messages
+Comment[tr]=Uçtan uca şifreli mesajlaşma
+Comment[ar]=رسائل مشفرة من طرف إلى طرف
+Exec=berid-desktop
+Icon=berid
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=berid-desktop

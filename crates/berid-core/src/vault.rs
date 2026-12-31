@@ -54,6 +54,44 @@ fn derive(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     Ok(key)
 }
 
+/// `nonce | ciphertext` with XChaCha20-Poly1305.
+pub(crate) fn encrypt(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    let nonce: [u8; NONCE] = random()?;
+    let sealed = XChaCha20Poly1305::new(&(*key).into())
+        .encrypt(&nonce.into(), Payload { msg: plain, aad })
+        .map_err(data)?;
+    Ok([&nonce[..], &sealed].concat())
+}
+
+pub(crate) fn decrypt(key: &[u8; 32], raw: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let (nonce, sealed) = raw.split_at_checked(NONCE).ok_or(Error::Unlock)?;
+    let nonce: [u8; NONCE] = nonce.try_into().map_err(data)?;
+    XChaCha20Poly1305::new(&(*key).into())
+        .decrypt(&nonce.into(), Payload { msg: sealed, aad })
+        .map(Zeroizing::new)
+        .map_err(|_| Error::Unlock)
+}
+
+/// Writes a file only its owner can read, in one step.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let tmp = PathBuf::from(tmp);
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 impl Vault {
     fn file(dir: &Path) -> PathBuf {
         dir.join("berid.vault")
@@ -98,41 +136,44 @@ impl Vault {
     }
 
     pub fn read(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let raw = fs::read(Self::file(&self.dir))?;
-        if raw.len() < HEADER + NONCE || raw[..HEADER] != self.header() {
-            return Err(Error::Unlock);
-        }
-        let nonce: [u8; NONCE] = raw[HEADER..HEADER + NONCE].try_into().map_err(data)?;
-        let cipher = XChaCha20Poly1305::new(&(*self.key).into());
-        cipher
-            .decrypt(&nonce.into(), Payload { msg: &raw[HEADER + NONCE..], aad: &raw[..HEADER] })
-            .map(Zeroizing::new)
-            .map_err(|_| Error::Unlock)
+        self.unseal(&fs::read(Self::file(&self.dir))?)
     }
 
     /// Writes a new file next to the old one and renames it, so a crash leaves
     /// either the old state or the new one, never half of each.
     pub fn write(&self, plain: &[u8]) -> Result<()> {
-        let header = self.header();
-        let nonce: [u8; NONCE] = random()?;
-        let cipher = XChaCha20Poly1305::new(&(*self.key).into());
-        let sealed = cipher.encrypt(&nonce.into(), Payload { msg: plain, aad: &header }).map_err(data)?;
-        let tmp = self.dir.join("berid.vault.new");
-        let mut opts = OpenOptions::new();
-        opts.create(true).truncate(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+        replace(&Self::file(&self.dir), &self.seal(plain)?)
+    }
+
+    fn unseal(&self, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if raw.len() < HEADER + NONCE || raw[..HEADER] != self.header() {
+            return Err(Error::Unlock);
         }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(&header)?;
-        f.write_all(&nonce)?;
-        f.write_all(&sealed)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, Self::file(&self.dir))?;
-        Ok(())
+        decrypt(&self.key, &raw[HEADER..], &raw[..HEADER])
+    }
+
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        let mut out = self.header().to_vec();
+        out.extend(encrypt(&self.key, plain, &self.header())?);
+        Ok(out)
+    }
+
+    /// Encrypts something for keeping elsewhere, under its own passphrase.
+    pub fn export(passphrase: &str, plain: &[u8]) -> Result<Vec<u8>> {
+        let salt = random()?;
+        Vault { dir: PathBuf::new(), salt, key: derive(passphrase, &salt)? }.seal(plain)
+    }
+
+    pub fn import(passphrase: &str, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if raw.len() < HEADER || &raw[..MAGIC.len()] != MAGIC {
+            return Err(Error::BadBackup);
+        }
+        let salt: [u8; SALT] = raw[MAGIC.len()..HEADER].try_into().map_err(data)?;
+        Vault { dir: PathBuf::new(), salt, key: derive(passphrase, &salt)? }.unseal(raw)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn header(&self) -> [u8; HEADER] {

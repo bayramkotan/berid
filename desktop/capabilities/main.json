@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The window may listen to events of the program. It has no access to files, the network or other programs; everything goes through the commands in main.rs.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

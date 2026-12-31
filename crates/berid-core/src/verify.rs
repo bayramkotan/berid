@@ -151,6 +151,57 @@ pub fn check_relay_claim(info: &RelayInfo) -> Option<Origin> {
     Some(check_digest(source.into(), asset))
 }
 
+/// Everything about this program and its connection that can be checked right now.
+#[derive(Clone, Debug, Serialize)]
+pub struct Facts {
+    pub app: Origin,
+    pub route: Option<Route>,
+    /// Why there is no route.
+    pub route_error: Option<String>,
+    /// Something on the way tried to open the encrypted connection.
+    pub intercepted: bool,
+    pub relay: String,
+    /// What the relay says it runs. Its own word, never proof.
+    pub relay_claim: Option<Origin>,
+    /// Checks this program without trusting it.
+    pub independent_check: String,
+    /// Seconds since 1970.
+    pub checked_at: u64,
+}
+
+impl Facts {
+    pub fn collect(relay: &str) -> Self {
+        // Side by side, because each one waits for the network.
+        std::thread::scope(|s| {
+            let app = s.spawn(check_app);
+            let route = s.spawn(|| trace(relay));
+            let relay_claim = crate::relay_info(relay).ok().and_then(|i| check_relay_claim(&i));
+            let app = app
+                .join()
+                .unwrap_or_else(|_| Err(data("the check stopped unexpectedly")))
+                .unwrap_or_else(|e| unproven(String::new(), ASSET, &e.to_string()));
+            let route = route.join().unwrap_or_else(|_| Err(data("the check stopped unexpectedly")));
+            let exe = std::env::current_exe().map(|p| p.display().to_string());
+            Facts {
+                app,
+                intercepted: matches!(route, Err(Error::Intercepted(_))),
+                route_error: route.as_ref().err().map(ToString::to_string),
+                route: route.ok(),
+                relay: relay.into(),
+                relay_claim,
+                independent_check: independent_check(&exe.unwrap_or_else(|_| "berid".into())),
+                checked_at: crate::relay::now(),
+            }
+        })
+    }
+
+    /// Something was checked and does not hold.
+    pub fn failed(&self) -> bool {
+        let bad = |o: &Origin| o.verdict == Verdict::Failed;
+        self.intercepted || bad(&self.app) || self.relay_claim.as_ref().is_some_and(bad)
+    }
+}
+
 fn unproven(sha256: String, asset: Option<&str>, reason: &str) -> Origin {
     Origin {
         verdict: Verdict::Unproven,
@@ -341,19 +392,18 @@ pub struct Route {
     pub tls: Option<Tls>,
     /// What the answering machine calls itself, and signs of a service in front of it.
     pub server: Vec<String>,
-    pub milliseconds: u128,
+    /// Signs of a proxy service that ends the TLS connection before the relay does.
+    pub in_front: Vec<String>,
+    pub milliseconds: u64,
 }
 
-impl Route {
-    /// Signs of a proxy service that ends the TLS connection before the relay does.
-    pub fn in_front(&self) -> Vec<&str> {
-        let marks = ["cloudflare", "hcdn", "cloudfront", "akamai", "fastly", "varnish"];
-        let hit = |h: &&String| {
-            let l = h.to_lowercase();
-            l.starts_with("via:") || marks.iter().any(|m| l.contains(m))
-        };
-        self.server.iter().filter(hit).map(String::as_str).collect()
-    }
+fn in_front(headers: &[String]) -> Vec<String> {
+    let marks = ["cloudflare", "hcdn", "cloudfront", "akamai", "fastly", "varnish"];
+    let hit = |h: &&String| {
+        let l = h.to_lowercase();
+        l.starts_with("via:") || marks.iter().any(|m| l.contains(m))
+    };
+    headers.iter().filter(hit).cloned().collect()
 }
 
 /// Connects to the relay now and reports where the connection ends.
@@ -411,14 +461,16 @@ fn trace_with(relay: &str, roots: RootCertStore) -> Result<Route> {
         let mut socket = socket;
         (None, exchange(&mut socket, &request).map_err(|e| net(&e))?)
     };
+    let server = telling_headers(&head);
     Ok(Route {
         host: host.clone(),
         port,
         ip,
         all_ips: all.iter().map(|a| a.ip().to_string()).collect(),
         tls,
-        server: telling_headers(&head),
-        milliseconds: start.elapsed().as_millis(),
+        in_front: in_front(&server),
+        server,
+        milliseconds: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
 }
 
@@ -489,6 +541,20 @@ mod tests {
         assert_eq!(s.commit.len(), 40);
         assert!(s.build.unwrap().starts_with("https://github.com/"));
         assert!(s.log_entry.is_some() && s.signed_at.is_some());
+    }
+
+    #[test]
+    fn the_proof_of_our_own_release_holds() {
+        let bundle = include_bytes!("../testdata/berid-v0.0.2-linux-amd64.sigstore.json");
+        let digest = "f76ba7a3f1819284c546f8c1297841578e2fb5f1fd015d1f8d7fcb693f137dbe";
+        let want = |tag: &str| Expected {
+            repository: REPOSITORY.into(),
+            workflow: WORKFLOW.into(),
+            reference: format!("refs/tags/{tag}"),
+        };
+        let s = verify_bundle(bundle, digest, &want("v0.0.2")).unwrap();
+        assert_eq!(s.commit, "5f2730cff49fe6ede453bb1b8a3ab86ad5209f80");
+        assert!(verify_bundle(bundle, digest, &want("v0.0.3")).is_err());
     }
 
     #[test]
@@ -575,7 +641,7 @@ mod tests {
         assert_eq!(tls.sha256, sha256_hex(certified.cert.der()));
         assert_eq!(r.ip, "127.0.0.1");
         assert_eq!(r.server, ["Server: hcdn"]);
-        assert_eq!(r.in_front(), ["Server: hcdn"]);
+        assert_eq!(r.in_front, ["Server: hcdn"]);
 
         // With the public authorities the same server is an impostor.
         assert!(matches!(trace(&url), Err(Error::Intercepted(_))));

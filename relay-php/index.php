@@ -11,7 +11,7 @@
 
 declare(strict_types=1);
 
-const VERSION = '0.0.2';
+const VERSION = '0.0.3';
 const PROTOCOL = 1;
 const MAX_BODY = 256 * 1024;
 const MAX_MESSAGE = 160 * 1024;
@@ -19,6 +19,7 @@ const MAX_PACKAGE = 4 * 1024;
 const MAX_KEYS = 100;
 const MAX_MAILBOX = 1000;
 const MAX_BATCH = 100;
+const MAX_RECIPIENTS = 64;
 const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 const CLOCK_SKEW = 300;
 const MESSAGE_AGE = 30 * 86400;
@@ -215,23 +216,44 @@ function claim(PDO $db, string $me, array $q): array
     return ['package' => $package];
 }
 
-function send(PDO $db, string $me, array $q): object
+function send(PDO $db, string $me, array $q): array
 {
     [$to, $id, $body] = [$q['to'] ?? null, $q['id'] ?? null, $q['body'] ?? null];
-    if (!is_match(ADDRESS, $to) || !is_match(ID, $id) || unb64($body, MAX_MESSAGE) === null) {
+    $to = is_array($to) ? array_values($to) : [$to];
+    $ok = count($to) >= 1 && count($to) <= MAX_RECIPIENTS && is_match(ID, $id) && unb64($body, MAX_MESSAGE) !== null;
+    foreach ($to as $address) {
+        $ok = $ok && is_match(ADDRESS, $address);
+    }
+    if (!$ok) {
         throw new Failure('the message is not valid', 400);
     }
-    atomic($db, function () use ($db, $to, $id, $body) {
-        registered($db, $to);
-        if (run($db, 'SELECT 1 FROM messages WHERE address = ? AND id = ?', [$to, $id])->fetchColumn()) {
-            return; // the client sends again when it missed our answer
+    $failed = atomic($db, function () use ($db, $to, $id, $body) {
+        $failed = [];
+        foreach ($to as $address) {
+            try {
+                store($db, $address, $id, $body);
+            } catch (Failure $e) {
+                if (count($to) === 1) {
+                    throw $e;
+                }
+                $failed[] = $address;
+            }
         }
-        if (run($db, 'SELECT COUNT(*) FROM messages WHERE address = ?', [$to])->fetchColumn() >= MAX_MAILBOX) {
-            throw new Failure('the mailbox of this address is full', 507);
-        }
-        run($db, 'INSERT INTO messages (address, id, body, time) VALUES (?, ?, ?, ?)', [$to, $id, $body, time()]);
+        return $failed;
     });
-    return (object) [];
+    return ['failed' => $failed];
+}
+
+function store(PDO $db, string $to, string $id, string $body): void
+{
+    registered($db, $to);
+    if (run($db, 'SELECT 1 FROM messages WHERE address = ? AND id = ?', [$to, $id])->fetchColumn()) {
+        return; // the client sends again when it missed our answer
+    }
+    if (run($db, 'SELECT COUNT(*) FROM messages WHERE address = ?', [$to])->fetchColumn() >= MAX_MAILBOX) {
+        throw new Failure('the mailbox of this address is full', 507);
+    }
+    run($db, 'INSERT INTO messages (address, id, body, time) VALUES (?, ?, ?, ?)', [$to, $id, $body, time()]);
 }
 
 function poll(PDO $db, string $me, array $q): array

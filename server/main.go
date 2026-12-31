@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-var version = "0.0.2"
+var version = "0.0.3"
 
 // asset is the name of the release file, set by the release workflow.
 var asset = ""
@@ -41,6 +41,7 @@ const (
 	maxKeys       = 100
 	maxMailbox    = 1000
 	maxBatch      = 100
+	maxRecipients = 64
 	maxBatchBytes = 4 << 20
 	clockSkew     = 300
 	messageAge    = 30 * 24 * time.Hour
@@ -260,19 +261,47 @@ func (s *server) claim(r *http.Request, _ string, body []byte) (any, error) {
 	return map[string]string{"package": p}, err
 }
 
+// recipients is one address or a list of them.
+type recipients []string
+
+func (r *recipients) UnmarshalJSON(raw []byte) error {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		*r = recipients{one}
+		return nil
+	}
+	return json.Unmarshal(raw, (*[]string)(r))
+}
+
 func (s *server) send(_ *http.Request, _ string, body []byte) (any, error) {
 	var q struct {
-		To   string `json:"to"`
-		ID   string `json:"id"`
-		Body string `json:"body"`
+		To   recipients `json:"to"`
+		ID   string     `json:"id"`
+		Body string     `json:"body"`
 	}
 	if err := parse(body, &q); err != nil {
 		return nil, err
 	}
-	if !reAddress.MatchString(q.To) || !reID.MatchString(q.ID) || !isB64(q.Body, maxMessage) {
+	ok := len(q.To) >= 1 && len(q.To) <= maxRecipients && reID.MatchString(q.ID) && isB64(q.Body, maxMessage)
+	for _, to := range q.To {
+		ok = ok && reAddress.MatchString(to)
+	}
+	if !ok {
 		return nil, fail(400, "the message is not valid")
 	}
-	return struct{}{}, s.store.Put(q.To, message{q.ID, q.Body})
+	failed := []string{}
+	for _, to := range q.To {
+		err := s.store.Put(to, message{q.ID, q.Body})
+		if len(q.To) == 1 && err != nil {
+			return nil, err
+		}
+		if errors.Is(err, errUnknown) || errors.Is(err, errFull) {
+			failed = append(failed, to)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"failed": failed}, nil
 }
 
 func (s *server) poll(r *http.Request, me string, body []byte) (any, error) {

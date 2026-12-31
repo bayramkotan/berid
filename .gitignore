@@ -1,4 +1,6 @@
 /target
+/desktop/target
+/desktop/gen
 /server/berid-server
 /server/berid-server.exe
 berid-data/

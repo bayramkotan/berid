@@ -175,6 +175,26 @@ func TestMailbox(t *testing.T) {
 	a.call("send", obj{"to": b.address(), "id": newID(), "body": strings.Repeat("A", 300000)}, 413)
 }
 
+func TestOneMessageForMany(t *testing.T) {
+	base := relayURL(t)
+	a, b, c, gone := newUser(t, base), newUser(t, base), newUser(t, base), newUser(t, base)
+	b.call("keys", obj{"last_resort": "bGFzdA"}, 200)
+	c.call("keys", obj{"last_resort": "bGFzdA"}, 200)
+	id := newID()
+	out := a.call("send", obj{"to": []string{b.address(), gone.address(), c.address()}, "id": id, "body": "bTA"}, 200)
+	if f := out["failed"].([]any); len(f) != 1 || f[0] != gone.address() {
+		t.Fatal(out)
+	}
+	for _, u := range []*user{b, c} {
+		m := u.call("poll", obj{"wait": 0}, 200)["messages"].([]any)
+		if len(m) != 1 || m[0].(obj)["id"] != id {
+			t.Fatal(m)
+		}
+	}
+	a.call("send", obj{"to": []string{}, "id": newID(), "body": "bTA"}, 400)
+	a.call("send", obj{"to": []string{b.address(), "x"}, "id": newID(), "body": "bTA"}, 400)
+}
+
 func TestForgedRequests(t *testing.T) {
 	base := relayURL(t)
 	a, b := newUser(t, base), newUser(t, base)

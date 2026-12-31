@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-version="0.0.3">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>berid: messages only the two of you can read</title>
+<meta name="description" content="End-to-end encrypted messenger without phone number, e-mail or account. It shows live where your messages go and proves that it is built from its public source.">
+<meta property="og:title" content="berid">
+<meta property="og:description" content="Messages only the two of you can read.">
+<meta property="og:image" content="https://berid.link/app-en.webp">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="./">berid</a>
+  <nav>
+    <span class="languages"><button type="button" data-l="en" lang="en">English</button><button type="button" data-l="tr" lang="tr">Türkçe</button><button type="button" data-l="ar" lang="ar">العربية</button></span>
+    <a href="https://github.com/bayramkotan/berid">GitHub</a>
+  </nav>
+</header>
+
+<main id="invite" hidden>
+  <div class="invite-tile"></div>
+  <h1 data-t="i_title">You are invited to write</h1>
+  <p class="address" dir="ltr"></p>
+  <p data-t="i_text">Open berid, choose “New chat” and paste this address. The tile you see there must look like this one.</p>
+  <p class="buttons"><button class="button" id="copy" type="button" data-t="i_copy">Copy the address</button><a class="button plain" href="#download" data-t="i_get">Get berid</a></p>
+  <p class="small" data-t="i_note">The address stands behind the # of the link. Your browser does not send that part to this site.</p>
+</main>
+
+<main id="home">
+  <section class="hero">
+    <div class="wall" aria-hidden="true"></div>
+    <div class="hero-text">
+      <h1 data-t="h_title">Messages only the two of you can read</h1>
+      <p data-t="h_text">No phone number, no e-mail, no account. Your address is the fingerprint of your key, and berid draws a tile from it.</p>
+      <p class="buttons"><a class="button light" id="main-download" href="#download" data-t="h_get">Download</a><a class="more" href="#download" data-t="h_all">All systems</a></p>
+    </div>
+  </section>
+  <figure class="shot"><img id="shot" src="app-en.webp" width="1240" height="676" alt="A chat in berid, with the proof next to it"></figure>
+
+  <section class="wide">
+    <h2 data-t="w_title">Where a message goes</h2>
+    <ol class="way">
+      <li><h3 data-t="w1">Your device</h3><p data-t="w1t">Encrypts with MLS, the standard RFC 9420. Keys, contacts and messages lie in one file that only your passphrase opens.</p></li>
+      <li><h3 data-t="w2">The relay</h3><p data-t="w2t">Keeps the encrypted message until it is collected, for 30 days at most. It has no keys, and requests to send carry no name. It can see for whom a message is, when, its size, and the IP address it came from.</p></li>
+      <li><h3 data-t="w3">Their device</h3><p data-t="w3t">Decrypts it. Both of you see the same thirty digits. If you compare them, you know that nobody is in between.</p></li>
+    </ol>
+  </section>
+
+  <section class="wide two">
+    <div>
+      <h2 data-t="p_title">Proof instead of promises</h2>
+      <p data-t="p1">Every minute berid takes the fingerprint of the program that is running and compares it with the one GitHub signed when it built it from the public source. The signature lies in a public log that nobody can change, the author included.</p>
+      <p data-t="p2">It shows the address your connection really reaches and the certificate it finds there. If a company proxy or a virus scanner tries to open the connection, berid refuses and says so.</p>
+      <p data-t="p3">You do not have to believe berid about berid. Check the file you downloaded with GitHub’s own tool:</p>
+      <pre dir="ltr">gh attestation verify FILE --repo bayramkotan/berid</pre>
+    </div>
+    <div>
+      <h2 data-t="n_title">What it cannot do</h2>
+      <ul>
+        <li data-t="n1">No server can prove from afar what it runs. berid shows what the relay says about itself and marks it as the relay’s own word.</li>
+        <li data-t="n2">The proof shows that the program matches the source, not that the source has no mistakes. There has been no independent audit yet.</li>
+        <li data-t="n3">One identity works on one device. There is a backup for moving to another one.</li>
+        <li data-t="n4">Nobody can reset a passphrase. If it is gone, so is the identity.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="wide" id="download">
+    <h2 data-t="d_title">Download</h2>
+    <p><span data-t="d_version">Version</span> <span class="version">0.0.3</span>. <span data-t="d_text">Free and open source. Every file has its proof next to it on the releases page.</span></p>
+    <div class="table"><table>
+      <tbody>
+        <tr><th>Windows</th><td><a data-f="berid-desktop-v{v}-windows-amd64-setup.exe" data-t="d_setup">Installer</a></td><td><a data-f="berid-desktop-v{v}-windows-amd64.exe" data-t="d_single">Single file</a></td></tr>
+        <tr><th>Linux</th><td><a data-f="berid-desktop-v{v}-linux-amd64.tar.gz" data-t="d_any">For every distribution</a></td><td><a data-f="berid-desktop-v{v}-linux-amd64.deb">Debian, Ubuntu</a></td></tr>
+        <tr><th>Linux ARM</th><td><a data-f="berid-desktop-v{v}-linux-arm64.tar.gz" data-t="d_any">For every distribution</a></td><td><a data-f="berid-desktop-v{v}-linux-arm64.deb">Debian, Ubuntu</a></td></tr>
+      </tbody>
+    </table></div>
+    <p class="small" data-t="d_smart">Windows may warn because the file has no paid publisher certificate. The proof above tells you more than such a certificate would.</p>
+    <h3 data-t="d_terminal">For the terminal</h3>
+    <pre dir="ltr">cargo install berid</pre>
+    <p><a href="https://github.com/bayramkotan/berid/releases" data-t="d_release">All files and their proofs</a></p>
+  </section>
+
+  <section class="wide">
+    <h2 data-t="r_title">Your own relay</h2>
+    <p data-t="r_text">A relay is one PHP file for ordinary web hosting, or one small program in Go for a server. People reach each other when they use the same relay.</p>
+    <p><a href="https://github.com/bayramkotan/berid#run-your-own-relay" data-t="r_how">How to set one up</a></p>
+  </section>
+</main>
+
+<footer><p data-t="f_text">The barid was the postal service of the early Islamic states: riders, stations, and letters that arrived sealed.</p></footer>
+<script src="tile.js"></script>
+<script src="site.js"></script>
+</body>
+</html>

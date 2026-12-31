@@ -33,6 +33,9 @@ Every `POST` carries:
 joined with `\n`, no newline at the end. The host is included so that one relay cannot use a
 request at another.
 
+`claim` and `send` do not depend on who asks. Clients sign them with a key made for that one
+request, so that the relay does not learn who writes to whom.
+
 ## Endpoints
 
 All paths start with the relay's own prefix, if it has one.
@@ -42,7 +45,7 @@ All paths start with the relay's own prefix, if it has one.
 | `GET /v1/info` | | `{"name", "version", "protocol": 1, "max_wait"}` |
 | `POST /v1/keys` | `{"packages": [...], "last_resort": "..."}` | `{}` |
 | `POST /v1/claim` | `{"address"}` | `{"package"}` |
-| `POST /v1/send` | `{"to", "id", "body"}` | `{}` |
+| `POST /v1/send` | `{"to", "id", "body"}` | `{"failed": []}` |
 | `POST /v1/poll` | `{"wait": seconds}` | `{"messages": [{"id", "body"}], "keys_left"}` |
 | `POST /v1/ack` | `{"ids": [...]}` | `{}` |
 
@@ -50,7 +53,9 @@ All paths start with the relay's own prefix, if it has one.
   are kept. `last_resort` replaces the previous one if present.
 * **claim** hands out the oldest package and deletes it. When none is left it returns the
   last-resort package, which stays.
-* **send** stores a message. `id` is 16 random bytes chosen by the sender; sending the same id
+* **send** stores a message for one address or a list of up to 64. The answer is
+  `{"failed": [...]}` with the addresses that did not take it; with a single one it is an
+  error instead. `id` is 16 random bytes chosen by the sender; sending the same id
   again changes nothing, so a client may repeat after a lost connection.
 * **poll** returns the oldest messages of the caller, at most 100, without deleting them.
   If there are none, a relay may hold the request for up to `wait` seconds, but no longer than
@@ -71,12 +76,35 @@ mailbox, 30 days.
 
 `body` is an `MLSMessage` (RFC 9420): a `Welcome` that opens a chat, or a `PrivateMessage`.
 Cipher suite: `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`. The leaf credential is a
-`basic` one holding the address, and the leaf's signature key must hash to it. A chat is a
-group of exactly two.
+`basic` one holding the address, and the leaf's signature key must hash to it. Everything
+else is refused.
 
-The decrypted application data is JSON:
+**Chats of two** are groups of exactly two. If both people open a chat at the same moment,
+two groups exist. Both sides then send in the one whose id is smallest, comparing the ids in
+their base64url form, and keep reading both. An invitation from somebody who already wrote in
+an existing chat means that they lost their keys: the new chat replaces the old one.
 
-    {"type": "text", "text": "...", "time": 1798546080}
+Either side may replace its keys with a commit without proposals, but only the member whose
+leaf index equals the epoch modulo 2. So two commits can never cross.
 
-If both people open a chat at the same moment, two groups exist. Both sides then send in the
-one whose id is smallest, comparing the ids in their base64url form, and keep reading both.
+**Groups** have an id of `room` followed by 16 random bytes. Only the member who sent the
+invitation may commit.
+
+A message from a later epoch, or for an unknown group, is kept for a week, because the commit
+or invitation it needs may still be on its way. Messages from the last five epochs are read.
+
+The decrypted application data is JSON with a `type`:
+
+| Type | Fields |
+|---|---|
+| `text` | `id`, `text`, `time`, `reply` (id, optional) |
+| `file` | `id`, `name`, `size`, `mime`, `sha256`, `parts`, `time`, `text`, `reply` |
+| `part` | `id` of the file, `n` from 0, `data`: 80 KiB each, the last one shorter |
+| `receipt` | `ids`, `read`; chats of two only |
+| `react` | `id`, `emoji`; empty takes it back |
+| `delete` | `id` of an own message |
+| `hello` | `name`: what the sender calls themselves |
+| `room` | `name` of the group; from its maker only |
+| `leave`, `close` | the sender leaves; the maker closes the group |
+
+Ids are 16 random bytes. Unknown types are reported, not shown.

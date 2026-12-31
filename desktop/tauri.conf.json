@@ -1,0 +1,26 @@
+{
+  "productName": "berid",
+  "version": "0.0.3",
+  "identifier": "link.berid.desktop",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "berid",
+        "width": 1120,
+        "height": 740,
+        "minWidth": 400,
+        "minHeight": 520,
+        "backgroundColor": "#0d2257"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'",
+      "dangerousDisableAssetCspModification": false,
+      "freezePrototype": true
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}
